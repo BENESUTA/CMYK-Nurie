@@ -22,6 +22,7 @@ select,input[type=range],input[type=file]{width:100%}
 input[type=checkbox]{margin-right:6px}
 button,select{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:8px 12px}
 button[aria-pressed=true],.go{background:var(--fg);color:var(--bg);font-weight:900}
+button:disabled{opacity:.5}
 .row{display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap}
 canvas{display:block;max-width:100%;max-height:85vh;margin:auto;background:#fff;box-shadow:0 2px 12px #0004}
 </style>
@@ -43,7 +44,7 @@ canvas{display:block;max-width:100%;max-height:85vh;margin:auto;background:#fff;
 <label><input type="checkbox" id="plates">PDFに色別ガイドページを付ける</label>
 </form>
 <section>
-<div class="row"><button id="t0" aria-pressed="true">塗り絵</button><button id="t1" aria-pressed="false">完成見本</button><button class="go" id="pdf">PDFを保存</button><button id="svg">SVGを保存</button></div>
+<div class="row"><button class="go" id="gen">生成する</button><button id="t0" aria-pressed="true">塗り絵</button><button id="t1" aria-pressed="false">完成見本</button><button id="pdf">PDFを保存</button><button id="svg">SVGを保存</button></div>
 <p id="st" role="status"></p>
 <canvas id="cv"></canvas>
 <p>印刷は「実際のサイズ(100%)」で。おすすめの塗り順は、黄、シアン、マゼンタ、黒です。線の色が塗るペンの色です。</p>
@@ -128,10 +129,11 @@ function regions(W,H,dots,sw,kTop){
       for(let i=Math.max(1,Math.ceil((x-a)*ppm-.5));i<=Math.min(w-2,(x+a)*ppm-.5);i++)id[(j*w+i)*4+ch]=n+1;
     }
   }));
+  const sets=[...Array(16)].map((_,m)=>[0,1,2,3].filter(n=>m>>n&1));
   for(let p=0;p<lab.length;p++){
-    const set=[];
-    for(let c=0;c<4;c++)if(id[p*4+c])set.push(c);
-    if(!set.length)continue;
+    const q=p*4,m=(id[q]&&1)|(id[q+1]&&2)|(id[q+2]&&4)|(id[q+3]&&8);
+    if(!m)continue;
+    const set=sets[m];
     const x=(p%w+.5)/ppm,y=(Math.floor(p/w)+.5)/ppm;
     let c=set[0];
     if(kTop&&id[p*4+3])c=3;
@@ -198,7 +200,7 @@ function items(doc,fill,only){
 
 function show(){
   if(!doc)return;
-  const cv=$('cv'),k=2400/Math.max(doc.W,doc.H),g=cv.getContext('2d');
+  const cv=$('cv'),k=1600/Math.max(doc.W,doc.H),g=cv.getContext('2d');
   cv.width=doc.W*k;cv.height=doc.H*k;g.scale(k,k);g.lineWidth=.18;
   for(const it of items(doc,!!tab)){
     if(!it.d)continue;
@@ -209,15 +211,26 @@ function show(){
   }
 }
 
+let stale=true;
+function original(){
+  const cv=$('cv'),k=Math.min(1,800/Math.max(img.width,img.height));
+  cv.width=img.width*k;cv.height=img.height*k;
+  cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+}
 function update(){
   document.querySelectorAll('output').forEach(o=>o.value=o.parentNode.querySelector('input').value);
   $('sw').disabled=$('kTop').disabled=!$('stripe').checked;
-  clearTimeout(timer);doc=null;$('st').textContent='作成中です…';
-  timer=setTimeout(()=>{
-    try{doc=build();show();$('st').textContent=`${doc.W}×${doc.H}mm`}
-    catch(e){$('st').textContent='作成できませんでした。用紙を小さくするか、縞の幅を太くしてください。'}
-  },250);
+  stale=true;$('st').textContent='「生成する」を押すと、この設定で塗り絵を作ります。';
 }
+function generate(){
+  $('gen').disabled=true;$('st').textContent='作成中です…';
+  setTimeout(()=>{
+    try{doc=build();stale=false;show();$('st').textContent=`${doc.W}×${doc.H}mm`}
+    catch(e){$('st').textContent='作成できませんでした。用紙を小さくするか、網点の間隔を広げてください。'}
+    $('gen').disabled=false;
+  },50);
+}
+$('gen').onclick=generate;
 
 async function pdf(){
   const pages=[{fill:false}];
@@ -259,7 +272,7 @@ function svg(){
 }
 
 async function save(make,filename){
-  if(!doc){$('st').textContent='作成が終わってから保存してください。';return}
+  if(!doc||stale){$('st').textContent='先に「生成する」を押してください。';return}
   try{
     const data=await make(),dl=await dlP;
     if(dl)await dl.save({filename,data});
@@ -274,11 +287,11 @@ $('f').addEventListener('input',e=>{if(e.target.id!='file'&&e.target.id!='sample
 $('file').onchange=e=>{
   const file=e.target.files[0];if(!file)return;
   const i=new Image();
-  i.onload=()=>{img=i;update()};
+  i.onload=()=>{img=i;doc=null;original();update()};
   i.onerror=()=>$('st').textContent='この画像は読み込めません。JPEGかPNGを選んでください。';
   i.src=URL.createObjectURL(file);
 };
-update();
+original();update();
 </script>
 </body>
 </html>
