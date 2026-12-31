@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CMYKトーン塗り絵メーカー</title>
+<meta name="claude:search" content="画像をCMYKの網点(スクリーントーン)塗り絵に変換するツール。4色ボールペンで手動印刷を楽しめる。重なりを縞模様にするモードがあり、PDFやSVGで保存できる。">
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;900&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e9ecef;--fg:#16181d;--panel:#fff;--line:#c4c9d0;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#17191e;--fg:#eef0f3;--panel:#22252c;--line:#424754;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#17191e;--fg:#eef0f3;--panel:#22252c;--line:#424754;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 "Zen Kaku Gothic New",sans-serif}
+main{max-width:980px;margin:auto;padding:16px;display:grid;gap:16px}
+@media(min-width:760px){main{grid-template-columns:300px 1fr}header{grid-column:1/-1}}
+h1{margin:0;font-size:26px;font-weight:900}
+.bar{height:6px;width:160px;background:linear-gradient(90deg,#00a0e9 25%,#e4007f 0 50%,#ffe100 0 75%,#111 0)}
+p{margin:4px 0}
+label{display:block;margin-bottom:10px}
+select,input[type=range],input[type=file]{width:100%}
+input[type=checkbox]{margin-right:6px}
+button,select{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:8px 12px}
+button[aria-pressed=true],.go{background:var(--fg);color:var(--bg);font-weight:900}
+.row{display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+canvas{display:block;max-width:100%;max-height:85vh;margin:auto;background:#fff;box-shadow:0 2px 12px #0004}
+</style>
+</head>
+<body>
+<main>
+<header><h1>CMYKトーン塗り絵メーカー</h1><div class="bar"></div><p>画像を網点に分解して、4色のペンで手で「印刷」できる塗り絵にします。</p></header>
+<form id="f" onsubmit="return false">
+<label>画像を選ぶ<input type="file" id="file" accept="image/*"></label>
+<label>用紙<select id="paper"><option value="210,297">A4</option><option value="182,257">B5</option><option value="148,210">A5</option><option value="100,148">はがき</option></select></label>
+<label>向き<select id="orient"><option value="auto">画像に合わせる</option><option value="p">縦</option><option value="l">横</option></select></label>
+<label><input type="checkbox" id="cover">用紙いっぱいに切り抜く</label>
+<label>網点の間隔 <output></output> mm<input type="range" id="pitch" min="2.5" max="10" step="0.5" value="5"></label>
+<label>濃さ <output></output> %<input type="range" id="dens" min="40" max="130" step="5" value="90"></label>
+<label><input type="checkbox" id="stripe" checked>重なりを縞模様にする</label>
+<label>縞の幅(ペンの太さ) <output></output> mm<input type="range" id="sw" min="0.3" max="1" step="0.1" value="0.6"></label>
+<label><input type="checkbox" id="kTop" checked>黒と重なる部分は黒だけで塗る</label>
+<label><input type="checkbox" id="sample" checked>PDFに完成見本ページを付ける</label>
+<label><input type="checkbox" id="plates">PDFに色別ガイドページを付ける</label>
+</form>
+<section>
+<div class="row"><button id="t0" aria-pressed="true">塗り絵</button><button id="t1" aria-pressed="false">完成見本</button><button class="go" id="pdf">PDFを保存</button><button id="svg">SVGを保存</button></div>
+<p id="st" role="status"></p>
+<canvas id="cv"></canvas>
+<p>印刷は「実際のサイズ(100%)」で。おすすめの塗り順は、黄、シアン、マゼンタ、黒です。線の色が塗るペンの色です。</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const LINE=['#19aee0','#e83e94','#cfa900','#555555'],INK=['#00a0e9','#e4007f','#ffe100','#1a1a1a'],ANG=[15,75,0,45];
+let img=demo(),tab=0,doc=null,timer,job=0;
+const dlP=window.claude?claude.use('downloads'):Promise.resolve(null);
+
+function demo(){
+  const c=document.createElement('canvas');c.width=600;c.height=800;const g=c.getContext('2d');
+  const bg=g.createLinearGradient(0,0,0,800);bg.addColorStop(0,'#7cc8f0');bg.addColorStop(1,'#fff3d0');g.fillStyle=bg;g.fillRect(0,0,600,800);
+  [['#e8336d',300,330,190],['#ffd21e',300,330,80],['#2f9e62',300,850,330]].forEach(([col,x,y,r])=>{g.fillStyle=col;g.beginPath();g.arc(x,y,r,0,7);g.fill()});
+  return c;
+}
+
+const n2=v=>v.toFixed(3);
+function circle(x,y,r){
+  const k=r*.55228,C=(...a)=>'C'+a.map(n2).join(' ');
+  return `M${n2(x+r)} ${n2(y)}`+C(x+r,y+k,x+k,y+r,x,y+r)+C(x-k,y+r,x-r,y+k,x-r,y)+C(x-r,y-k,x-k,y-r,x,y-r)+C(x+k,y-r,x+r,y-k,x+r,y)+'Z';
+}
+/* 2色の重なり:trueならA(大)側の色。両側から先の丸い指がかみ合う */
+function isA(x,y,A,B,sw){
+  const [ax,ay,R]=A,[bx,by,r]=B,D=Math.hypot(bx-ax,by-ay),ex=D?(bx-ax)/D:1,ey=D?(by-ay)/D:0;
+  const u=(x-ax)*ex+(y-ay)*ey,v=(y-ay)*ex-(x-ax)*ey,inside=D<=R-r+1e-3,u0=(D*D+R*R-r*r)/(2*D);
+  const H=inside?r:Math.sqrt(Math.max(0,R*R-u0*u0)),n=Math.max(1,Math.round(2*H/sw)),w=2*H/n,h=w/2;
+  const i=Math.min(n-1,Math.max(0,Math.floor((v+H)/w)||0)),c=-H+i*w+h,tip=Math.sqrt(Math.max(0,h*h-(v-c)**2));
+  const a=Math.sqrt(Math.max(0,R*R-c*c)),b=Math.sqrt(Math.max(0,r*r-c*c));
+  if(inside)return i%2==1||Math.abs(u-D)>Math.max(0,b-h)+tip;
+  const lo=Math.max(-a,D-b),mid=(lo+a)/2;
+  return i%2?u<Math.min(lo+h,mid)-tip:u<=Math.max(a-h,mid)+tip;
+}
+/* f>level の輪郭を mm 座標のパスにする。小さすぎる輪は捨てる */
+function trace(f,W,H,ppm,level){
+  const next=new Map(),TB={1:['LB'],2:['BR'],3:['LR'],4:['RT'],5:['LT','RB'],6:['BT'],7:['LT'],8:['TL'],9:['TB'],10:['TR','BL'],11:['TR'],12:['RL'],13:['RB'],14:['BL']};
+  for(let y=0;y<H-1;y++)for(let x=0;x<W-1;x++){
+    const i=y*W+x,c=(f[i]>level)*8+(f[i+1]>level)*4+(f[i+W+1]>level)*2+(f[i+W]>level);
+    if(!c||c==15)continue;
+    const e={T:i*2,L:i*2+1,B:(i+W)*2,R:(i+1)*2+1};
+    for(const s of TB[c])next.set(e[s[0]],e[s[1]]);
+  }
+  const pt=k=>{
+    const i=k>>1,j=i+(k&1?W:1),t=(f[i]-level)/(f[i]-f[j]);
+    return [(i%W+.5+(k&1?0:t))/ppm,(Math.floor(i/W)+.5+(k&1?t:0))/ppm];
+  };
+  const out=[];
+  for(let k of next.keys()){
+    const p=[];
+    while(next.has(k)){p.push(pt(k));const n=next.get(k);next.delete(k);k=n}
+    let area=0;
+    p.forEach((a,i)=>{const b=p[(i+1)%p.length];area+=a[0]*b[1]-b[0]*a[1]});
+    if(Math.abs(area)<.06)continue;
+    /* 約0.4mmごとに平均してから、なめらかな曲線でつなぐ */
+    const v=[],step=p.length>80?4:p.length>30?2:1;
+    for(let i=0;i<p.length;i+=step){const g=p.slice(i,i+step);v.push([0,1].map(a=>g.reduce((t,q)=>t+q[a],0)/g.length))}
+    const n=v.length,mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],f2=a=>a[0].toFixed(2)+' '+a[1].toFixed(2);
+    let d='M'+f2(mix(v[n-1],v[0],.5));
+    v.forEach((c,i)=>{const a=mix(v[(i+n-1)%n],c,.5),b=mix(c,v[(i+1)%n],.5);d+='C'+[mix(a,c,2/3),mix(b,c,2/3),b].map(f2).join(' ')});
+    out.push(d+'Z');
+  }
+  return out.join('');
+}
+/* 全画素に色を1つだけ割り当ててから、色ごとに輪郭を取る */
+function regions(W,H,dots,sw,kTop){
+  const ppm=10,w=Math.round(W*ppm),h=Math.round(H*ppm),id=new Uint16Array(w*h*4),lab=new Uint8Array(w*h);
+  const G=2*Math.max(.5,...dots.flatMap(l=>l.map(d=>d[2])))+.2,grid=new Map(),alone=new Set(),iso={line:['','','',''],fill:['','','','']};
+  dots.forEach((l,ch)=>l.forEach(d=>{const k=Math.floor(d[0]/G)+','+Math.floor(d[1]/G);if(!grid.has(k))grid.set(k,[]);grid.get(k).push([d,ch])}));
+  dots.forEach((l,ch)=>l.forEach(d=>{
+    const [x,y,r]=d;
+    for(let i=-1;i<2;i++)for(let j=-1;j<2;j++)for(const [o,c] of grid.get((Math.floor(x/G)+i)+','+(Math.floor(y/G)+j))||[])
+      if(c!=ch&&Math.hypot(x-o[0],y-o[1])<r+o[2]+.2)return;
+    alone.add(d);iso.line[ch]+=circle(x,y,r-.09);iso.fill[ch]+=circle(x,y,r);
+  }));
+  dots.forEach((l,ch)=>l.forEach((dot,n)=>{
+    if(alone.has(dot))return;
+    const [x,y,r]=dot;
+    for(let j=Math.max(1,Math.floor((y-r)*ppm));j<Math.min(h-1,(y+r)*ppm);j++){
+      const d=r*r-((j+.5)/ppm-y)**2;if(d<0)continue;
+      const a=Math.sqrt(d);
+      for(let i=Math.max(1,Math.ceil((x-a)*ppm-.5));i<=Math.min(w-2,(x+a)*ppm-.5);i++)id[(j*w+i)*4+ch]=n+1;
+    }
+  }));
+  for(let p=0;p<lab.length;p++){
+    const set=[];
+    for(let c=0;c<4;c++)if(id[p*4+c])set.push(c);
+    if(!set.length)continue;
+    const x=(p%w+.5)/ppm,y=(Math.floor(p/w)+.5)/ppm;
+    let c=set[0];
+    if(kTop&&id[p*4+3])c=3;
+    else if(set.length>1&&Math.min(...set.map(k=>dots[k][id[p*4+k]-1][2]))<sw*1.5){
+      c=set.reduce((m,k)=>dots[k][id[p*4+k]-1][2]<dots[m][id[p*4+m]-1][2]?k:m);
+    }else if(set.length==2){
+      let [a,b]=set,A=dots[a][id[p*4+a]-1],B=dots[b][id[p*4+b]-1];
+      if(B[2]>A[2])[a,b,A,B]=[b,a,B,A];
+      c=isA(x,y,A,B,sw)?a:b;
+    }else if(set.length>2){
+      const k=Math.floor((x+y)*Math.SQRT1_2/sw);
+      c=set[k%set.length];
+    }
+    lab[p]=c+1;
+  }
+  const f=new Float32Array(w*h),t=new Float32Array(w*h),line=[],fill=[];
+  for(let c=0;c<4;c++){
+    for(let p=0;p<f.length;p++)f[p]=lab[p]==c+1?1:0;
+    for(let n=0;n<3;n++){
+      for(let p=1;p<f.length-1;p++)t[p]=(f[p-1]+f[p]+f[p+1])/3;
+      for(let p=w;p<f.length-w;p++)f[p]=(t[p-w]+t[p]+t[p+w])/3;
+    }
+    /* 線は領域の少し内側に引き、隣の色の線と並ぶようにする */
+    line[c]=trace(f,w,h,ppm,.74)+iso.line[c];
+    fill[c]=trace(f,w,h,ppm,.5)+iso.fill[c];
+  }
+  return {line,fill};
+}
+function build(){
+  let [W,H]=$('paper').value.split(',').map(Number);
+  const o=$('orient').value;
+  if(o=='l'||(o=='auto'&&img.width>img.height))[W,H]=[H,W];
+  const M=8,iw=W-M*2,ih=H-M*2,p=+$('pitch').value,dens=$('dens').value/100,sw=+$('sw').value;
+  const sc=($('cover').checked?Math.max:Math.min)(iw/img.width,ih/img.height),s=2/p;
+  const c=document.createElement('canvas');c.width=Math.ceil(W*s);c.height=Math.ceil(H*s);
+  const g=c.getContext('2d',{willReadFrequently:true});
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.scale(s,s);g.imageSmoothingQuality='high';
+  g.beginPath();g.rect(M,M,iw,ih);g.clip();
+  g.drawImage(img,(W-img.width*sc)/2,(H-img.height*sc)/2,img.width*sc,img.height*sc);
+  const data=g.getImageData(0,0,c.width,c.height).data;
+  const dots=ANG.map((deg,ch)=>{
+    const a=deg*Math.PI/180,co=Math.cos(a),si=Math.sin(a),N=Math.ceil((W+H)/p),list=[];
+    for(let i=-N;i<=N;i++)for(let j=-N;j<=N;j++){
+      const x=(i*co-j*si)*p,y=(i*si+j*co)*p;
+      if(x<M||y<M||x>W-M||y>H-M)continue;
+      const q=(Math.floor(y*s)*c.width+Math.floor(x*s))*4;
+      const v=[0,1,2].map(n=>1-data[q+n]/255),k=Math.min(...v)*.9;
+      const cov=Math.min(1,(ch==3?k:(v[ch]-k)/(1-k))*dens);
+      const r=p*.49*Math.sqrt(Math.max(0,cov));
+      if(r>.2)list.push([x,y,Math.max(r,sw*.6,.4)]);
+    }
+    return list;
+  });
+  const stripe=$('stripe').checked,kTop=$('kTop').checked;
+  if(stripe)return {W,H,...regions(W,H,dots,sw,kTop)};
+  const paths=dots.map(l=>l.map(d=>circle(...d)).join(''));
+  return {W,H,line:paths,fill:paths,multiply:true};
+}
+
+/* 画面・SVG・PDF共通の描画手順。only指定はその色だけのガイド */
+function items(doc,fill,only){
+  return [2,0,1,3].filter(c=>only==null||c==only).map(c=>fill?{d:doc.fill[c],fill:INK[c],multiply:doc.multiply}:{d:doc.line[c],stroke:LINE[c]});
+}
+
+function show(){
+  if(!doc)return;
+  const cv=$('cv'),k=2400/Math.max(doc.W,doc.H),g=cv.getContext('2d');
+  cv.width=doc.W*k;cv.height=doc.H*k;g.scale(k,k);g.lineWidth=.18;
+  for(const it of items(doc,!!tab)){
+    if(!it.d)continue;
+    const path=new Path2D(it.d);
+    g.globalCompositeOperation=it.multiply?'multiply':'source-over';
+    if(it.fill){g.fillStyle=it.fill;g.fill(path)}
+    if(it.stroke){g.strokeStyle=it.stroke;g.stroke(path)}
+  }
+}
+
+function update(){
+  document.querySelectorAll('output').forEach(o=>o.value=o.parentNode.querySelector('input').value);
+  $('sw').disabled=$('kTop').disabled=!$('stripe').checked;
+  clearTimeout(timer);doc=null;$('st').textContent='作成中です…';
+  timer=setTimeout(()=>{
+    try{doc=build();show();$('st').textContent=`${doc.W}×${doc.H}mm`}
+    catch(e){$('st').textContent='作成できませんでした。用紙を小さくするか、縞の幅を太くしてください。'}
+  },250);
+}
+
+async function pdf(){
+  const pages=[{fill:false}];
+  if($('sample').checked)pages.push({fill:true});
+  if($('plates').checked)[2,0,1,3].forEach(n=>pages.push({fill:true,only:n}));
+  const enc=new TextEncoder(),parts=[],off=[];let len=0;
+  const put=x=>{const b=typeof x=='string'?enc.encode(x):x;parts.push(b);len+=b.length};
+  const obj=(n,body)=>{off[n]=len;put(`${n} 0 obj\n`);body();put('\nendobj\n')};
+  const rgb=h=>[1,3,5].map(i=>(parseInt(h.substr(i,2),16)/255).toFixed(3)).join(' ');
+  const K=72/25.4,N=pages.length;
+  put('%PDF-1.5\n');
+  obj(1,()=>put('<</Type/Catalog/Pages 2 0 R>>'));
+  obj(2,()=>put(`<</Type/Pages/Count ${N}/Kids[${pages.map((_,i)=>3+i*2+' 0 R').join(' ')}]>>`));
+  const snap=doc;
+  for(let i=0;i<N;i++){
+    const {fill,only}=pages[i];
+    const conv=d=>d.replace(/([MLCZ])([^MLCZ]*)/g,(_,c,a)=>`${a} ${{M:'m',L:'l',C:'c',Z:'h'}[c]}\n`);
+    let s=`${K} 0 0 ${-K} 0 ${snap.H*K} cm 0.18 w\n`;
+    for(const it of items(snap,fill,only)){
+      if(!it.d)continue;
+      const p=conv(it.d);
+      s+='q\n'+(it.multiply?'/M gs\n':'');
+      if(it.fill)s+=rgb(it.fill)+' rg\n'+p+'f\n';
+      if(it.stroke)s+=rgb(it.stroke)+' RG\n'+p+'S\n';
+      s+='Q\n';
+    }
+    const z=new Uint8Array(await new Response(new Blob([s]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    obj(3+i*2,()=>put(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${snap.W*K} ${snap.H*K}]/Resources<</ExtGState<</M<</BM/Multiply>>>>>>/Contents ${4+i*2} 0 R>>`));
+    obj(4+i*2,()=>{put(`<</Length ${z.length}/Filter/FlateDecode>>stream\n`);put(z);put('\nendstream')});
+  }
+  const x=len,n=3+N*2;
+  put(`xref\n0 ${n}\n0000000000 65535 f \n`+off.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<</Size ${n}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);
+  return new Blob(parts,{type:'application/pdf'});
+}
+
+function svg(){
+  const body=items(doc,!!tab).filter(it=>it.d).map(it=>`<path d="${it.d}" fill="${it.fill||'none'}"${it.stroke?` stroke="${it.stroke}" stroke-width="0.18"`:''}${it.multiply?' style="mix-blend-mode:multiply"':''}/>`).join('');
+  return new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${doc.W}mm" height="${doc.H}mm" viewBox="0 0 ${doc.W} ${doc.H}">${body}</svg>`],{type:'image/svg+xml'});
+}
+
+async function save(make,filename){
+  if(!doc){$('st').textContent='作成が終わってから保存してください。';return}
+  try{
+    const data=await make(),dl=await dlP;
+    if(dl)await dl.save({filename,data});
+    else{const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click()}
+    $('st').textContent=filename+' の保存を実行しました。';
+  }catch(e){$('st').textContent='保存できませんでした。もう一度ボタンを押してください。'}
+}
+$('pdf').onclick=()=>save(pdf,'cmyk-nurie.pdf');
+$('svg').onclick=()=>save(svg,'cmyk-nurie.svg');
+[0,1].forEach(n=>$('t'+n).onclick=()=>{tab=n;[0,1].forEach(i=>$('t'+i).setAttribute('aria-pressed',i==n));show()});
+$('f').addEventListener('input',e=>{if(e.target.id!='file'&&e.target.id!='sample'&&e.target.id!='plates')update()});
+$('file').onchange=e=>{
+  const file=e.target.files[0];if(!file)return;
+  const i=new Image();
+  i.onload=()=>{img=i;update()};
+  i.onerror=()=>$('st').textContent='この画像は読み込めません。JPEGかPNGを選んでください。';
+  i.src=URL.createObjectURL(file);
+};
+update();
+</script>
+</body>
+</html>
